@@ -1,0 +1,930 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>智慧树 OCS × DeepSeek AI 核对控制台</title>
+  <style>
+    :root {
+      --bg: #f4f6fb;
+      --card: #ffffff;
+      --text: #1e293b;
+      --muted: #64748b;
+      --border: #e2e8f0;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --success: #16a34a;
+      --success-bg: #f0fdf4;
+      --warn: #d97706;
+      --warn-bg: #fffbeb;
+      --danger: #dc2626;
+      --danger-bg: #fef2f2;
+      --radius: 12px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+    }
+    .container {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 20px 18px 64px;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 20px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: #e2e8f0;
+      color: #334155;
+    }
+    .badge.ok { background: var(--success-bg); color: var(--success); border: 1px solid #bbf7d0; }
+    .badge.warn { background: var(--warn-bg); color: var(--warn); border: 1px solid #fde68a; }
+    .badge.danger { background: var(--danger-bg); color: var(--danger); border: 1px solid #fecaca; }
+    .badge.info { background: #eff6ff; color: var(--primary); border: 1px solid #bfdbfe; }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    button {
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+      padding: 7px 13px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 500;
+      transition: all 0.15s ease;
+    }
+    button:hover { background: #f8fafc; border-color: #cbd5e1; }
+    button.primary {
+      background: var(--primary);
+      color: #fff;
+      border-color: var(--primary);
+    }
+    button.primary:hover { background: var(--primary-hover); }
+    button.success {
+      background: var(--success);
+      color: #fff;
+      border-color: var(--success);
+    }
+    button.danger {
+      background: #fff;
+      color: var(--danger);
+      border-color: #fecaca;
+    }
+    button.danger:hover { background: var(--danger-bg); }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px 18px;
+      margin-bottom: 16px;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    }
+    .notice {
+      background: #eff6ff;
+      border: 1px solid #bfdbfe;
+      color: #1e40af;
+      border-radius: 10px;
+      padding: 11px 14px;
+      font-size: 13px;
+      margin-bottom: 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .settings-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px;
+      align-items: end;
+    }
+    .field label {
+      display: block;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+    .field input, .field select {
+      width: 100%;
+      padding: 7px 10px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 13px;
+      background: #fff;
+      color: var(--text);
+    }
+    .inline-pair {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+
+    .urgent-card {
+      border: 2px solid var(--warn);
+      background: #fffdf5;
+      animation: pulseBorder 1.8s infinite;
+    }
+    @keyframes pulseBorder {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(217, 119, 6, 0.25); }
+      50% { box-shadow: 0 0 0 6px rgba(217, 119, 6, 0.08); }
+    }
+
+    .stats-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 14px;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .tab {
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      border: 1px solid var(--border);
+      background: #fff;
+    }
+    .tab.active {
+      background: var(--primary);
+      color: #fff;
+      border-color: var(--primary);
+    }
+
+    .q-card {
+      border-left: 4px solid var(--border);
+    }
+    .q-card.status-answered { border-left-color: var(--success); }
+    .q-card.status-human_confirmed { border-left-color: var(--primary); }
+    .q-card.status-waiting_human { border-left-color: var(--warn); background: #fffdf5; }
+    .q-card.status-skipped_uncertain { border-left-color: var(--danger); background: #fffafa; }
+
+    .q-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+    }
+    .q-meta {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .q-title {
+      font-size: 15px;
+      font-weight: 600;
+      margin: 6px 0 10px;
+      white-space: pre-wrap;
+    }
+    .options-list {
+      list-style: none;
+      padding: 0;
+      margin: 0 0 10px;
+      display: grid;
+      gap: 6px;
+    }
+    .opt-item {
+      padding: 7px 11px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 13px;
+      background: #f8fafc;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .opt-item.selected {
+      background: var(--success-bg);
+      border-color: #86efac;
+      color: #14532d;
+      font-weight: 600;
+    }
+    .opt-item.clickable {
+      cursor: pointer;
+    }
+    .opt-item.clickable:hover {
+      border-color: var(--primary);
+      background: #eff6ff;
+    }
+
+    .reasoning-box {
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 13px;
+      color: #334155;
+      white-space: pre-wrap;
+      margin-top: 8px;
+    }
+    .thinking-details {
+      margin-top: 8px;
+      background: #f8fafc;
+      border: 1px dashed #cbd5e1;
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-size: 12.5px;
+      color: #475569;
+    }
+    .thinking-details summary {
+      cursor: pointer;
+      font-weight: 600;
+      color: #475569;
+      user-select: none;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .thinking-details summary::-webkit-details-marker {
+      display: none;
+    }
+    .thinking-details summary::before {
+      content: "▶";
+      font-size: 10px;
+      transition: transform 0.15s ease;
+    }
+    .thinking-details[open] summary::before {
+      transform: rotate(90deg);
+    }
+    .thinking-body {
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid #e2e8f0;
+      white-space: pre-wrap;
+      max-height: 360px;
+      overflow-y: auto;
+      line-height: 1.6;
+    }
+    .q-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 10px;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .toast {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      background: #0f172a;
+      color: #fff;
+      padding: 10px 16px;
+      border-radius: 8px;
+      font-size: 13px;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease;
+      z-index: 100;
+    }
+    .toast.show { opacity: 1; }
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.5);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 90;
+      padding: 16px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      background: #fff;
+      border-radius: 12px;
+      max-width: 720px;
+      width: 100%;
+      padding: 18px;
+      max-height: 85vh;
+      overflow: auto;
+    }
+    pre {
+      background: #0f172a;
+      color: #e2e8f0;
+      padding: 12px;
+      border-radius: 8px;
+      overflow-x: auto;
+      font-size: 12px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>
+          智慧树 OCS × DeepSeek AI 核对控制台
+          <span id="healthBadge" class="badge">连接中...</span>
+        </h1>
+      </div>
+      <div class="toolbar">
+        <button onclick="openOcsConfigModal()">📋 复制 OCS 题库配置</button>
+        <button onclick="exportMarkdown()">📥 导出核对报告 (.md)</button>
+        <button class="danger" onclick="clearRecords()">🗑 清空记录</button>
+      </div>
+    </header>
+
+    <div class="notice">
+      <span>
+        <strong>人工提交保护：</strong>请在 OCS 中关闭“自动提交/自动交卷”（仅保存答案）。全部题目跑完后，在此页面核对每题题干与 AI 解析，再手动点击智慧树右上角【提交作业】。
+      </span>
+      <label style="display:flex;align-items:center;gap:6px;cursor:pointer;white-space:nowrap;">
+        <input type="checkbox" id="soundToggle" checked />
+        需要人工介入时声音提醒
+      </label>
+    </div>
+
+    <!-- Settings Card -->
+    <section class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px;">
+        <strong>运行参数与 DeepSeek 配置</strong>
+        <div style="display:flex;gap:8px;">
+          <button onclick="testConnection()">⚡ 测试 DeepSeek 连通</button>
+          <button class="primary" onclick="saveSettings()">💾 保存配置</button>
+        </div>
+      </div>
+      <div class="settings-grid">
+        <div class="field">
+          <label>DeepSeek API Key <span id="keyStatus" style="font-weight:400;"></span></label>
+          <input type="password" id="apiKeyInput" placeholder="输入 sk-...（已保存时留空保持不变）" />
+        </div>
+        <div class="field">
+          <label>模型选择</label>
+          <select id="modelSelect">
+            <option value="deepseek-flash">deepseek-flash（V4.1-Flash · 高效推荐）</option>
+            <option value="deepseek-v4-pro">deepseek-v4-pro（V4-Pro · 旗舰强推理）</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>思考模式</label>
+          <select id="thinkingModeSelect">
+            <option value="disabled">非思考模式（响应快、解析简洁）</option>
+            <option value="enabled">思考模式（深度推理、高难推荐）</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>课程提示（可选，提升准确率）</label>
+          <input type="text" id="courseHintInput" placeholder="例如：数据结构 / 线性表与链表" />
+        </div>
+        <div class="field">
+          <label>防过快随机间隔（秒）</label>
+          <div class="inline-pair">
+            <input type="number" step="0.5" min="0" max="60" id="minDelayInput" />
+            <span>~</span>
+            <input type="number" step="0.5" min="0" max="120" id="maxDelayInput" />
+          </div>
+        </div>
+        <div class="field">
+          <label>不确定介入模式</label>
+          <select id="uncertainModeSelect">
+            <option value="wait_human">暂停挂起，等我人工确认后继续</option>
+            <option value="skip_and_flag">直接跳过并标红（提交前人工补选）</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>置信度阈值（低于则视为不确定）</label>
+          <input type="number" step="0.05" min="0" max="1" id="thresholdInput" />
+        </div>
+        <div class="field">
+          <label>人工介入最大等待（秒）</label>
+          <input type="number" step="10" min="10" max="600" id="waitTimeoutInput" />
+        </div>
+        <div class="field">
+          <label>同题缓存</label>
+          <select id="cacheSelect">
+            <option value="true">开启（乱序选项也自动命中）</option>
+            <option value="false">关闭（每次都重新请求 AI）</option>
+          </select>
+        </div>
+      </div>
+    </section>
+
+    <!-- Pending Human Intervention Section -->
+    <section id="urgentSection" style="display:none;"></section>
+
+    <!-- Review Filter Bar -->
+    <div class="stats-bar">
+      <div class="tabs" id="filterTabs">
+        <button class="tab active" data-filter="all" onclick="setFilter('all')">全部 (<span id="statTotal">0</span>)</button>
+        <button class="tab" data-filter="waiting_human" onclick="setFilter('waiting_human')">待介入 (<span id="statWaiting">0</span>)</button>
+        <button class="tab" data-filter="skipped_uncertain" onclick="setFilter('skipped_uncertain')">需补答/不确定 (<span id="statSkipped">0</span>)</button>
+        <button class="tab" data-filter="answered" onclick="setFilter('answered')">AI已答 (<span id="statAnswered">0</span>)</button>
+        <button class="tab" data-filter="unreviewed" onclick="setFilter('unreviewed')">未核对 (<span id="statUnreviewed">0</span>)</button>
+      </div>
+      <div style="font-size:12px;color:var(--muted);">
+        已核对：<strong id="statReviewed">0</strong> / <span id="statTotal2">0</span>
+        &nbsp;|&nbsp;
+        <label style="cursor:pointer;">
+          <input type="checkbox" id="chronologicalToggle" checked onchange="renderRecords()" />
+          按做题顺序排列
+        </label>
+      </div>
+    </div>
+
+    <!-- Records List -->
+    <section id="recordsList"></section>
+  </div>
+
+  <!-- OCS Config Modal -->
+  <div class="modal-backdrop" id="ocsModal">
+    <div class="modal">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <strong>OCS v5.9.0 题库配置 JSON</strong>
+        <button onclick="closeOcsModal()">关闭</button>
+      </div>
+      <p style="font-size:13px;color:var(--muted);margin-top:0;">
+        打开智慧树页面左侧的 <strong>OCS 悬浮面板 → 通用设置 / 题库配置</strong>，粘贴下方 JSON；
+        若开启了「暂停等待人工确认」，请将 OCS 的 <strong>搜题超时/最大耗时</strong> 调大到 <code>120</code> 秒以上，并确保关闭自动提交。
+      </p>
+      <pre id="ocsJsonPre"></pre>
+      <div style="display:flex;justify-content:flex-end;gap:8px;">
+        <button class="primary" onclick="copyOcsJson()">复制 JSON</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const TYPE_MAP = {
+      single: "单选题",
+      multiple: "多选题",
+      judgement: "判断题",
+      completion: "填空题",
+      unknown: "未知题型"
+    };
+    const STATUS_MAP = {
+      answered: { label: "AI已作答", cls: "ok" },
+      human_confirmed: { label: "人工已确认", cls: "info" },
+      waiting_human: { label: "等待人工介入", cls: "warn" },
+      skipped_uncertain: { label: "不确定/需补答", cls: "danger" },
+      error: { label: "异常", cls: "danger" }
+    };
+
+    let allRecords = [];
+    let currentFilter = "all";
+    let lastWaitingIds = new Set();
+    let lastRecordsJson = "";
+    const expandedThinkingKeys = new Set();
+
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      setTimeout(() => el.classList.remove("show"), 2600);
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function beepAlert() {
+      if (!document.getElementById("soundToggle").checked) return;
+      try {
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.value = 660;
+        gain.gain.setValueAtTime(0.12, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.35);
+      } catch (e) {}
+    }
+
+    async function loadSettings() {
+      const res = await fetch("/api/settings");
+      const s = await res.json();
+      document.getElementById("keyStatus").textContent = s.has_api_key
+        ? `（已配置 ${s.deepseek_api_key_masked}）`
+        : "（未配置）";
+      document.getElementById("apiKeyInput").value = "";
+      document.getElementById("modelSelect").value = s.deepseek_model;
+      document.getElementById("thinkingModeSelect").value = s.thinking_mode || "disabled";
+      document.getElementById("courseHintInput").value = s.course_hint || "";
+      document.getElementById("minDelayInput").value = s.min_delay_seconds;
+      document.getElementById("maxDelayInput").value = s.max_delay_seconds;
+      document.getElementById("uncertainModeSelect").value = s.uncertain_mode;
+      document.getElementById("thresholdInput").value = s.confidence_threshold;
+      document.getElementById("waitTimeoutInput").value = s.human_wait_timeout_seconds;
+      document.getElementById("cacheSelect").value = String(s.use_cache);
+
+      const badge = document.getElementById("healthBadge");
+      const modeText = s.thinking_mode === "enabled" ? "思考模式" : "非思考模式";
+      if (s.has_api_key) {
+        badge.className = "badge ok";
+        badge.textContent = `运行中 · ${s.deepseek_model} (${modeText})`;
+      } else {
+        badge.className = "badge warn";
+        badge.textContent = "请先填写 DeepSeek API Key";
+      }
+    }
+
+    async function saveSettings() {
+      const apiKeyRaw = document.getElementById("apiKeyInput").value.trim();
+      const payload = {
+        deepseek_model: document.getElementById("modelSelect").value,
+        thinking_mode: document.getElementById("thinkingModeSelect").value,
+        course_hint: document.getElementById("courseHintInput").value.trim(),
+        min_delay_seconds: parseFloat(document.getElementById("minDelayInput").value || "3"),
+        max_delay_seconds: parseFloat(document.getElementById("maxDelayInput").value || "6"),
+        uncertain_mode: document.getElementById("uncertainModeSelect").value,
+        confidence_threshold: parseFloat(document.getElementById("thresholdInput").value || "0.78"),
+        human_wait_timeout_seconds: parseInt(document.getElementById("waitTimeoutInput").value || "120", 10),
+        use_cache: document.getElementById("cacheSelect").value === "true"
+      };
+      if (apiKeyRaw) {
+        payload.deepseek_api_key = apiKeyRaw;
+      }
+      const res = await fetch("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (data.ok) {
+        showToast("配置已保存");
+        await loadSettings();
+      } else {
+        showToast("保存失败: " + (data.error || "未知错误"));
+      }
+    }
+
+    async function testConnection() {
+      showToast("正在测试 DeepSeek API...");
+      const res = await fetch("/api/test-connection", { method: "POST" });
+      const data = await res.json();
+      if (data.ok) {
+        showToast(`连通成功 (${data.model}, ${data.elapsed_ms}ms, 测试回答=${data.answer})`);
+      } else {
+        showToast("连通失败: " + (data.error || "请检查 API Key"));
+      }
+    }
+
+    function setFilter(f) {
+      currentFilter = f;
+      document.querySelectorAll("#filterTabs .tab").forEach((el) => {
+        el.classList.toggle("active", el.dataset.filter === f);
+      });
+      renderRecords();
+    }
+
+    function splitThinkingContent(reasoning) {
+      const text = String(reasoning || "").trim();
+      const marker = "[深度思考]";
+      const idx = text.indexOf(marker);
+      if (idx === -1) {
+        return { main: text, thinking: "" };
+      }
+      return {
+        main: text.slice(0, idx).trim(),
+        thinking: text.slice(idx + marker.length).trim()
+      };
+    }
+
+    function toggleThinkingKey(key, isOpen) {
+      if (isOpen) {
+        expandedThinkingKeys.add(key);
+      } else {
+        expandedThinkingKeys.delete(key);
+      }
+    }
+
+    function renderReasoningSection(rec, keyPrefix, titleLabel) {
+      const { main, thinking } = splitThinkingContent(rec.reasoning);
+      const mainHtml = main
+        ? `<div class="reasoning-box"><strong>${titleLabel}：</strong>${escapeHtml(main)}</div>`
+        : (!thinking ? `<div class="reasoning-box"><strong>${titleLabel}：</strong>无</div>` : "");
+      if (!thinking) return mainHtml;
+      const key = `${keyPrefix}_${rec.id}`;
+      const isOpen = expandedThinkingKeys.has(key) ? "open" : "";
+      return `
+        ${mainHtml}
+        <details class="thinking-details" ${isOpen} ontoggle="toggleThinkingKey('${key}', this.open)">
+          <summary>🧠 深度思考过程（默认收起，点击展开 · ${thinking.length} 字）</summary>
+          <div class="thinking-body">${escapeHtml(thinking)}</div>
+        </details>
+      `;
+    }
+
+    async function fetchRecords(forceRender = false) {
+      try {
+        const res = await fetch("/api/records");
+        const data = await res.json();
+        const serialized = JSON.stringify(data.records || []);
+        if (!forceRender && serialized === lastRecordsJson) {
+          return;
+        }
+        lastRecordsJson = serialized;
+        allRecords = data.records || [];
+        const stats = data.stats || {};
+
+        document.getElementById("statTotal").textContent = stats.total || 0;
+        document.getElementById("statTotal2").textContent = stats.total || 0;
+        document.getElementById("statWaiting").textContent = stats.waiting_human || 0;
+        document.getElementById("statSkipped").textContent = stats.skipped_uncertain || 0;
+        document.getElementById("statAnswered").textContent =
+          (stats.answered || 0) + (stats.human_confirmed || 0);
+        document.getElementById("statReviewed").textContent = stats.reviewed || 0;
+        document.getElementById("statUnreviewed").textContent =
+          (stats.total || 0) - (stats.reviewed || 0);
+
+        const waiting = allRecords.filter((r) => r.status === "waiting_human");
+        const newWaitingIds = new Set(waiting.map((r) => r.id));
+        let hasNewAlert = false;
+        for (const id of newWaitingIds) {
+          if (!lastWaitingIds.has(id)) hasNewAlert = true;
+        }
+        lastWaitingIds = newWaitingIds;
+        if (hasNewAlert) beepAlert();
+
+        renderUrgent(waiting);
+        renderRecords();
+      } catch (e) {}
+    }
+
+    function renderUrgent(waiting) {
+      const container = document.getElementById("urgentSection");
+      if (!waiting.length) {
+        container.style.display = "none";
+        container.innerHTML = "";
+        return;
+      }
+      container.style.display = "block";
+      container.innerHTML = waiting.map((rec) => buildInterventionCard(rec)).join("");
+    }
+
+    function buildInterventionCard(rec) {
+      const isMultiple = rec.q_type === "multiple";
+      const inputType = isMultiple ? "checkbox" : "radio";
+      const preselected = new Set((rec.effective_answer || "").split("#").filter(Boolean));
+      const optionsHtml = rec.options.length
+        ? `<ul class="options-list">${rec.options
+            .map((opt, idx) => {
+              const letter = String.fromCharCode(65 + idx);
+              const checked = preselected.has(opt) ? "checked" : "";
+              return `
+                <li>
+                  <label class="opt-item clickable">
+                    <input type="${inputType}" name="urgent_${rec.id}" value="${escapeHtml(opt)}" ${checked} />
+                    <span><strong>${letter}.</strong> ${escapeHtml(opt)}</span>
+                  </label>
+                </li>
+              `;
+            })
+            .join("")}</ul>`
+        : `<div class="field" style="margin-bottom:10px;">
+             <label>请输入答案（多个填空用 # 分隔）</label>
+             <input type="text" id="urgent_text_${rec.id}" value="${escapeHtml(rec.effective_answer || "")}" />
+           </div>`;
+
+      return `
+        <div class="card urgent-card">
+          <div class="q-header">
+            <div class="q-meta">
+              <span class="badge warn">⚠ 需要人工介入 · #${rec.id}</span>
+              <span class="badge">${TYPE_MAP[rec.q_type] || rec.q_type}</span>
+              <span class="badge">AI 置信度 ${Math.round((rec.confidence || 0) * 100)}%</span>
+            </div>
+            <button onclick="reask(${rec.id}, 'deepseek-v4-pro', 'enabled')">🧠 用 V4-Pro 深度思考重算</button>
+          </div>
+          <div class="q-title">${escapeHtml(rec.title)}</div>
+          ${rec.uncertainty_reason ? `<div style="color:var(--danger);font-size:13px;margin-bottom:8px;"><strong>不确定原因：</strong>${escapeHtml(rec.uncertainty_reason)}</div>` : ""}
+          ${optionsHtml}
+          ${renderReasoningSection(rec, "urgent", "AI 参考解析")}
+          <div class="q-actions">
+            <div style="display:flex;gap:8px;">
+              <button class="success" onclick="submitIntervention(${rec.id}, ${rec.options.length > 0})">✅ 确认该答案并继续下一题</button>
+              <button class="danger" onclick="skipIntervention(${rec.id})">⏭ 跳过本题</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    async function submitIntervention(id, hasOptions) {
+      let answer = "";
+      if (hasOptions) {
+        const checked = Array.from(document.querySelectorAll(`input[name="urgent_${id}"]:checked`));
+        answer = checked.map((el) => el.value).join("#");
+      } else {
+        answer = (document.getElementById(`urgent_text_${id}`)?.value || "").trim();
+      }
+      if (!answer) {
+        showToast("请先选择或填写一个答案");
+        return;
+      }
+      const res = await fetch(`/api/records/${id}/resolve`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "confirm", answer })
+      });
+      const data = await res.json();
+      if (data.ok) {
+        showToast("已确认答案并通知 OCS 继续");
+        fetchRecords();
+      }
+    }
+
+    async function skipIntervention(id) {
+      const res = await fetch(`/api/records/${id}/resolve`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "skip" })
+      });
+      if ((await res.json()).ok) {
+        showToast("已跳过本题");
+        fetchRecords();
+      }
+    }
+
+    function renderRecords() {
+      const container = document.getElementById("recordsList");
+      let list = [...allRecords];
+      if (document.getElementById("chronologicalToggle").checked) {
+        list.reverse();
+      }
+      const filtered = list.filter((rec) => {
+        if (currentFilter === "all") return true;
+        if (currentFilter === "unreviewed") return !rec.reviewed;
+        return rec.status === currentFilter;
+      });
+      if (!filtered.length) {
+        container.innerHTML = `<div class="card" style="text-align:center;color:var(--muted);padding:32px;">暂无符合条件的答题记录。开启 OCS 自动答题后，每道题的题干、选项与 AI 解析都会实时出现在这里。</div>`;
+        return;
+      }
+
+      container.innerHTML = filtered
+        .map((rec, idx) => {
+          const st = STATUS_MAP[rec.status] || { label: rec.status, cls: "" };
+          const selectedSet = new Set((rec.effective_answer || "").split("#").filter(Boolean));
+          const optionsHtml = rec.options.length
+            ? `<ul class="options-list">${rec.options
+                .map((opt, optIdx) => {
+                  const letter = String.fromCharCode(65 + optIdx);
+                  const isSel = selectedSet.has(opt);
+                  return `<li class="opt-item ${isSel ? "selected" : ""}"><span>${isSel ? "✔ " : ""}<strong>${letter}.</strong> ${escapeHtml(opt)}</span></li>`;
+                })
+                .join("")}</ul>`
+            : "";
+
+          return `
+            <div class="card q-card status-${escapeHtml(rec.status)}">
+              <div class="q-header">
+                <div class="q-meta">
+                  <span class="badge">#${rec.id}</span>
+                  <span class="badge">${TYPE_MAP[rec.q_type] || rec.q_type}</span>
+                  <span class="badge ${st.cls}">${st.label}</span>
+                  <span class="badge">置信度 ${Math.round((rec.confidence || 0) * 100)}%</span>
+                  ${rec.from_cache ? `<span class="badge info">命中缓存</span>` : ""}
+                  <span style="font-size:12px;color:var(--muted);">${escapeHtml(rec.model || "")} · ${rec.elapsed_ms || 0}ms · ${escapeHtml(rec.created_at || "")}</span>
+                </div>
+                <label style="font-size:12px;display:flex;align-items:center;gap:5px;cursor:pointer;">
+                  <input type="checkbox" ${rec.reviewed ? "checked" : ""} onchange="toggleReview(${rec.id}, this.checked)" />
+                  已核对
+                </label>
+              </div>
+              <div class="q-title">${escapeHtml(rec.title)}</div>
+              ${optionsHtml}
+              <div style="font-size:13px;">
+                <strong>当前选定答案：</strong>
+                <span style="color:${rec.effective_answer ? "var(--success)" : "var(--danger)"};font-weight:600;">
+                  ${escapeHtml(rec.effective_answer || "（未作答 / 已跳过）")}
+                </span>
+              </div>
+              ${rec.uncertainty_reason ? `<div style="font-size:13px;color:var(--danger);margin-top:4px;"><strong>提示：</strong>${escapeHtml(rec.uncertainty_reason)}</div>` : ""}
+              ${renderReasoningSection(rec, "rec", "AI 解析")}
+              <div class="q-actions">
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <button onclick="reask(${rec.id}, '', '')">🔄 重问 AI</button>
+                  <button onclick="reask(${rec.id}, 'deepseek-v4-pro', 'enabled')">🧠 用 V4-Pro 深度思考重算</button>
+                  <button onclick="manualEdit(${rec.id})">✏ 修改答案</button>
+                </div>
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+    }
+
+    async function toggleReview(id, reviewed) {
+      await fetch(`/api/records/${id}/review`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reviewed })
+      });
+      fetchRecords();
+    }
+
+    async function reask(id, model, thinkingMode = "") {
+      showToast("正在重新请求 DeepSeek...");
+      const res = await fetch(`/api/records/${id}/reask`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model, thinking_mode: thinkingMode })
+      });
+      if ((await res.json()).ok) {
+        showToast("已更新 AI 答案与解析");
+        fetchRecords();
+      }
+    }
+
+    async function manualEdit(id) {
+      const rec = allRecords.find((r) => r.id === id);
+      if (!rec) return;
+      const hint = rec.options.length
+        ? `请输入完整选项文本（多选请用 # 连接）。\n当前选项：\n${rec.options.map((o, i) => `${i + 1}. ${o}`).join("\n")}`
+        : "请输入修改后的答案（多个填空用 # 连接）：";
+      const val = prompt(hint, rec.effective_answer || "");
+      if (val === null) return;
+      const trimmed = val.trim();
+      if (!trimmed) return;
+      await fetch(`/api/records/${id}/resolve`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "confirm", answer: trimmed })
+      });
+      showToast("已更新人工核定答案");
+      fetchRecords();
+    }
+
+    async function clearRecords() {
+      if (!confirm("确定清空所有答题记录吗？建议清空前先导出 Markdown 报告。")) return;
+      await fetch("/api/records", { method: "DELETE" });
+      showToast("记录已清空");
+      fetchRecords();
+    }
+
+    function exportMarkdown() {
+      window.location.href = "/api/export/markdown";
+    }
+
+    async function openOcsConfigModal() {
+      const res = await fetch("/api/ocs-config");
+      const cfg = await res.json();
+      document.getElementById("ocsJsonPre").textContent = JSON.stringify(cfg, null, 2);
+      document.getElementById("ocsModal").classList.add("open");
+    }
+    function closeOcsModal() {
+      document.getElementById("ocsModal").classList.remove("open");
+    }
+    async function copyOcsJson() {
+      const txt = document.getElementById("ocsJsonPre").textContent;
+      await navigator.clipboard.writeText(txt);
+      showToast("已复制 OCS 题库配置 JSON");
+    }
+
+    loadSettings();
+    fetchRecords();
+    setInterval(fetchRecords, 2000);
+  </script>
+</body>
+</html>
