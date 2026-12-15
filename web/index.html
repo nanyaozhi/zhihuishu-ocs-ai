@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>智慧树 OCS × DeepSeek AI 核对控制台</title>
+  <title>智慧树 OCS × 多模型 AI 核对控制台</title>
   <style>
     :root {
       --bg: #f4f6fb;
@@ -354,7 +354,7 @@
     <header>
       <div>
         <h1>
-          智慧树 OCS × DeepSeek AI 核对控制台
+          智慧树 OCS × 多模型 AI 核对控制台
           <span id="healthBadge" class="badge">连接中...</span>
         </h1>
       </div>
@@ -378,29 +378,45 @@
     <!-- Settings Card -->
     <section class="card">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px;">
-        <strong>运行参数与 DeepSeek 配置</strong>
-        <div style="display:flex;gap:8px;">
-          <button onclick="testConnection()">⚡ 测试 DeepSeek 连通</button>
+        <strong>运行参数与多服务商 AI 配置</strong>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button onclick="refreshModels()">🔄 刷新模型列表</button>
+          <button onclick="testConnection()">⚡ 测试当前服务连通</button>
           <button class="primary" onclick="saveSettings()">💾 保存配置</button>
         </div>
       </div>
       <div class="settings-grid">
         <div class="field">
-          <label>DeepSeek API Key <span id="keyStatus" style="font-weight:400;"></span></label>
-          <input type="password" id="apiKeyInput" placeholder="输入 sk-...（已保存时留空保持不变）" />
+          <label>AI 服务商</label>
+          <select id="providerSelect" onchange="onProviderChange()"></select>
         </div>
         <div class="field">
-          <label>模型选择</label>
-          <select id="modelSelect">
-            <option value="deepseek-flash">deepseek-flash（V4.1-Flash · 高效推荐）</option>
-            <option value="deepseek-v4-pro">deepseek-v4-pro（V4-Pro · 旗舰强推理）</option>
-          </select>
+          <label>API Key <span id="keyStatus" style="font-weight:400;"></span></label>
+          <input type="password" id="apiKeyInput" placeholder="输入当前服务商 Key（已保存时留空保持不变）" />
+        </div>
+        <div class="field">
+          <label>API Base URL（可修改）</label>
+          <input type="text" id="baseUrlInput" placeholder="https://..." />
+        </div>
+        <div class="field">
+          <label>模型（可选择或直接输入最新模型 ID）</label>
+          <input type="text" id="modelInput" list="modelList" oninput="updateModelCapability()" />
+          <datalist id="modelList"></datalist>
+          <div id="modelCapabilityHint" style="font-size:11px;color:var(--muted);margin-top:4px;"></div>
         </div>
         <div class="field">
           <label>思考模式</label>
-          <select id="thinkingModeSelect">
+          <select id="thinkingModeSelect" onchange="updateModelCapability()">
             <option value="disabled">非思考模式（响应快、解析简洁）</option>
             <option value="enabled">思考模式（深度推理、高难推荐）</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>推理力度（仅支持的模型生效）</label>
+          <select id="reasoningEffortSelect">
+            <option value="low">low · 较快</option>
+            <option value="high">high · 均衡推荐</option>
+            <option value="max">max · 最强推理</option>
           </select>
         </div>
         <div class="field">
@@ -431,7 +447,7 @@
           <input type="number" step="10" min="10" max="600" id="waitTimeoutInput" />
         </div>
         <div class="field">
-          <label>同题缓存</label>
+          <label>同题缓存（按服务商、模型和课程隔离）</label>
           <select id="cacheSelect">
             <option value="true">开启（乱序选项也自动命中）</option>
             <option value="false">关闭（每次都重新请求 AI）</option>
@@ -540,15 +556,110 @@
       } catch (e) {}
     }
 
+    let providerCatalog = {};
+    let currentSettings = null;
+
+    async function loadProviderCatalog() {
+      const res = await fetch("/api/providers");
+      const data = await res.json();
+      providerCatalog = Object.fromEntries(
+        (data.providers || []).map((provider) => [provider.id, provider])
+      );
+      document.getElementById("providerSelect").innerHTML = (data.providers || [])
+        .map((provider) => `<option value="${escapeHtml(provider.id)}">${escapeHtml(provider.label)}</option>`)
+        .join("");
+    }
+
+    function getProviderSpec(providerId) {
+      return providerCatalog[providerId] || providerCatalog.deepseek || null;
+    }
+
+    function getModelSpec(providerId, modelId) {
+      const provider = getProviderSpec(providerId);
+      if (!provider) return null;
+      const normalized = String(modelId || "").trim().toLowerCase();
+      return (provider.models || []).find((model) => model.id.toLowerCase() === normalized) || null;
+    }
+
+    function renderModelOptions(providerId) {
+      const provider = getProviderSpec(providerId);
+      const models = provider ? provider.models || [] : [];
+      document.getElementById("modelList").innerHTML = models
+        .map((model) => `<option value="${escapeHtml(model.id)}">${escapeHtml(model.label)} · ${escapeHtml(model.description)}</option>`)
+        .join("");
+    }
+
+    function applyConnectionToForm(providerId) {
+      const provider = getProviderSpec(providerId);
+      if (!provider) return;
+      const connection = currentSettings?.providers?.[providerId] || {};
+      document.getElementById("providerSelect").value = providerId;
+      document.getElementById("baseUrlInput").value = connection.base_url || provider.default_base_url;
+      document.getElementById("modelInput").value = connection.model || provider.default_model;
+      document.getElementById("apiKeyInput").value = "";
+      document.getElementById("keyStatus").textContent = connection.api_key
+        ? `（已配置 ${connection.api_key}）`
+        : "（未配置）";
+      renderModelOptions(providerId);
+      updateModelCapability();
+    }
+
+    function onProviderChange() {
+      applyConnectionToForm(document.getElementById("providerSelect").value);
+    }
+
+    function updateModelCapability() {
+      const providerId = document.getElementById("providerSelect").value;
+      const modelId = document.getElementById("modelInput").value.trim();
+      const model = getModelSpec(providerId, modelId);
+      const thinkingSelect = document.getElementById("thinkingModeSelect");
+      const effortSelect = document.getElementById("reasoningEffortSelect");
+      const hint = document.getElementById("modelCapabilityHint");
+      if (!model) {
+        thinkingSelect.disabled = false;
+        effortSelect.disabled = true;
+        hint.textContent = "自定义模型：使用服务商兼容参数，JSON Mode 默认关闭。";
+        return;
+      }
+      if (model.thinking === "always") {
+        thinkingSelect.value = "enabled";
+        thinkingSelect.disabled = true;
+      } else if (model.thinking === "none") {
+        thinkingSelect.value = "disabled";
+        thinkingSelect.disabled = true;
+      } else {
+        thinkingSelect.disabled = false;
+      }
+      const efforts = model.reasoning_efforts || [];
+      effortSelect.disabled = !efforts.length || thinkingSelect.value !== "enabled";
+      const capabilities = [
+        model.thinking === "always" ? "仅支持思考模式" : model.thinking === "none" ? "不支持思考" : "支持切换思考",
+        model.json_mode ? "支持 JSON Mode" : "使用提示词约束 JSON",
+        model.stream_required ? "使用流式响应" : "使用非流式响应"
+      ];
+      hint.textContent = capabilities.join(" · ");
+    }
+
+    function updateHealthBadge() {
+      if (!currentSettings) return;
+      const badge = document.getElementById("healthBadge");
+      const provider = getProviderSpec(currentSettings.api_provider);
+      const modeText = currentSettings.thinking_mode === "enabled" ? "思考模式" : "非思考模式";
+      if (currentSettings.has_api_key) {
+        badge.className = "badge ok";
+        badge.textContent = `运行中 · ${provider?.label || currentSettings.provider_label} · ${currentSettings.model} (${modeText})`;
+      } else {
+        badge.className = "badge warn";
+        badge.textContent = `请先填写 ${provider?.label || "当前服务商"} API Key`;
+      }
+    }
+
     async function loadSettings() {
       const res = await fetch("/api/settings");
       const s = await res.json();
-      document.getElementById("keyStatus").textContent = s.has_api_key
-        ? `（已配置 ${s.deepseek_api_key_masked}）`
-        : "（未配置）";
-      document.getElementById("apiKeyInput").value = "";
-      document.getElementById("modelSelect").value = s.deepseek_model;
+      currentSettings = s;
       document.getElementById("thinkingModeSelect").value = s.thinking_mode || "disabled";
+      document.getElementById("reasoningEffortSelect").value = s.reasoning_effort || "high";
       document.getElementById("courseHintInput").value = s.course_hint || "";
       document.getElementById("minDelayInput").value = s.min_delay_seconds;
       document.getElementById("maxDelayInput").value = s.max_delay_seconds;
@@ -556,23 +667,18 @@
       document.getElementById("thresholdInput").value = s.confidence_threshold;
       document.getElementById("waitTimeoutInput").value = s.human_wait_timeout_seconds;
       document.getElementById("cacheSelect").value = String(s.use_cache);
-
-      const badge = document.getElementById("healthBadge");
-      const modeText = s.thinking_mode === "enabled" ? "思考模式" : "非思考模式";
-      if (s.has_api_key) {
-        badge.className = "badge ok";
-        badge.textContent = `运行中 · ${s.deepseek_model} (${modeText})`;
-      } else {
-        badge.className = "badge warn";
-        badge.textContent = "请先填写 DeepSeek API Key";
-      }
+      applyConnectionToForm(s.api_provider || "deepseek");
+      updateHealthBadge();
     }
 
     async function saveSettings() {
       const apiKeyRaw = document.getElementById("apiKeyInput").value.trim();
       const payload = {
-        deepseek_model: document.getElementById("modelSelect").value,
+        api_provider: document.getElementById("providerSelect").value,
+        base_url: document.getElementById("baseUrlInput").value.trim(),
+        model: document.getElementById("modelInput").value.trim(),
         thinking_mode: document.getElementById("thinkingModeSelect").value,
+        reasoning_effort: document.getElementById("reasoningEffortSelect").value,
         course_hint: document.getElementById("courseHintInput").value.trim(),
         min_delay_seconds: parseFloat(document.getElementById("minDelayInput").value || "3"),
         max_delay_seconds: parseFloat(document.getElementById("maxDelayInput").value || "6"),
@@ -581,9 +687,7 @@
         human_wait_timeout_seconds: parseInt(document.getElementById("waitTimeoutInput").value || "120", 10),
         use_cache: document.getElementById("cacheSelect").value === "true"
       };
-      if (apiKeyRaw) {
-        payload.deepseek_api_key = apiKeyRaw;
-      }
+      if (apiKeyRaw) payload.api_key = apiKeyRaw;
       const res = await fetch("/api/settings", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -591,6 +695,7 @@
       });
       const data = await res.json();
       if (data.ok) {
+        currentSettings = data.settings;
         showToast("配置已保存");
         await loadSettings();
       } else {
@@ -598,8 +703,29 @@
       }
     }
 
+    async function refreshModels() {
+      const providerId = document.getElementById("providerSelect").value;
+      const provider = getProviderSpec(providerId);
+      showToast(`正在从 ${provider?.label || "当前服务商"} 获取模型列表...`);
+      const res = await fetch("/api/models", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ api_provider: providerId })
+      });
+      const data = await res.json();
+      if (data.ok) {
+        providerCatalog[providerId].models = data.models || [];
+        renderModelOptions(providerId);
+        updateModelCapability();
+        showToast(`模型列表已更新，在线获取 ${data.online_count || 0} 个模型`);
+      } else {
+        showToast("刷新失败（已保留内置模型）：" + (data.error || "未知错误"));
+      }
+    }
+
     async function testConnection() {
-      showToast("正在测试 DeepSeek API...");
+      const provider = getProviderSpec(document.getElementById("providerSelect").value);
+      showToast(`正在测试 ${provider?.label || "当前服务商"} API...`);
       const res = await fetch("/api/test-connection", { method: "POST" });
       const data = await res.json();
       if (data.ok) {
@@ -734,7 +860,7 @@
               <span class="badge">${TYPE_MAP[rec.q_type] || rec.q_type}</span>
               <span class="badge">AI 置信度 ${Math.round((rec.confidence || 0) * 100)}%</span>
             </div>
-            <button onclick="reask(${rec.id}, 'deepseek-v4-pro', 'enabled')">🧠 用 V4-Pro 深度思考重算</button>
+            <button onclick="reask(${rec.id}, true)">🧠 旗舰模型深度重算</button>
           </div>
           <div class="q-title">${escapeHtml(rec.title)}</div>
           ${rec.uncertainty_reason ? `<div style="color:var(--danger);font-size:13px;margin-bottom:8px;"><strong>不确定原因：</strong>${escapeHtml(rec.uncertainty_reason)}</div>` : ""}
@@ -795,6 +921,9 @@
       const filtered = list.filter((rec) => {
         if (currentFilter === "all") return true;
         if (currentFilter === "unreviewed") return !rec.reviewed;
+        if (currentFilter === "answered") {
+          return rec.status === "answered" || rec.status === "human_confirmed";
+        }
         return rec.status === currentFilter;
       });
       if (!filtered.length) {
@@ -825,7 +954,7 @@
                   <span class="badge ${st.cls}">${st.label}</span>
                   <span class="badge">置信度 ${Math.round((rec.confidence || 0) * 100)}%</span>
                   ${rec.from_cache ? `<span class="badge info">命中缓存</span>` : ""}
-                  <span style="font-size:12px;color:var(--muted);">${escapeHtml(rec.model || "")} · ${rec.elapsed_ms || 0}ms · ${escapeHtml(rec.created_at || "")}</span>
+                  <span style="font-size:12px;color:var(--muted);">${escapeHtml(getProviderSpec(rec.provider || "deepseek")?.label || rec.provider || "DeepSeek")} · ${escapeHtml(rec.model || "")} · ${rec.elapsed_ms || 0}ms · ${escapeHtml(rec.created_at || "")}</span>
                 </div>
                 <label style="font-size:12px;display:flex;align-items:center;gap:5px;cursor:pointer;">
                   <input type="checkbox" ${rec.reviewed ? "checked" : ""} onchange="toggleReview(${rec.id}, this.checked)" />
@@ -844,8 +973,8 @@
               ${renderReasoningSection(rec, "rec", "AI 解析")}
               <div class="q-actions">
                 <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                  <button onclick="reask(${rec.id}, '', '')">🔄 重问 AI</button>
-                  <button onclick="reask(${rec.id}, 'deepseek-v4-pro', 'enabled')">🧠 用 V4-Pro 深度思考重算</button>
+                  <button onclick="reask(${rec.id}, false)">🔄 重问 AI</button>
+                  <button onclick="reask(${rec.id}, true)">🧠 旗舰模型深度重算</button>
                   <button onclick="manualEdit(${rec.id})">✏ 修改答案</button>
                 </div>
               </div>
@@ -864,17 +993,32 @@
       fetchRecords();
     }
 
-    async function reask(id, model, thinkingMode = "") {
-      showToast("正在重新请求 DeepSeek...");
+    async function reask(id, useFlagship = false) {
+      const rec = allRecords.find((item) => item.id === id);
+      const providerId = rec?.provider || currentSettings?.api_provider || "deepseek";
+      const provider = getProviderSpec(providerId);
+      const payload = { api_provider: providerId };
+      if (useFlagship && provider) {
+        payload.model = provider.flagship_model;
+        payload.thinking_mode = "enabled";
+        const flagship = getModelSpec(providerId, provider.flagship_model);
+        if ((flagship?.reasoning_efforts || []).includes("high")) {
+          payload.reasoning_effort = "high";
+        }
+      }
+      showToast(`正在使用 ${provider?.label || "当前服务商"} 重新计算...`);
       const res = await fetch(`/api/records/${id}/reask`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model, thinking_mode: thinkingMode })
+        body: JSON.stringify(payload)
       });
-      if ((await res.json()).ok) {
+      const data = await res.json();
+      if (data.ok) {
         showToast("已更新 AI 答案与解析");
-        fetchRecords();
+      } else {
+        showToast("重算失败：" + (data.error || "未知错误"));
       }
+      await fetchRecords(true);
     }
 
     async function manualEdit(id) {
@@ -922,9 +1066,18 @@
       showToast("已复制 OCS 题库配置 JSON");
     }
 
-    loadSettings();
-    fetchRecords();
-    setInterval(fetchRecords, 2000);
+    async function initialize() {
+      try {
+        await loadProviderCatalog();
+        await loadSettings();
+      } catch (error) {
+        showToast("初始化配置失败：" + (error.message || "请检查服务状态"));
+      }
+      await fetchRecords(true);
+      setInterval(fetchRecords, 2000);
+    }
+
+    initialize();
   </script>
 </body>
 </html>

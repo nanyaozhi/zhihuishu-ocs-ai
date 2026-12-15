@@ -290,6 +290,22 @@ class TestFlaskApp(unittest.TestCase):
         self.assertEqual(data2["answer"], "后进先出")
         self.assertTrue(data2["from_cache"])
         self.assertEqual(call_count, 1)
+        # A cached copy in a new session must remap indices to the new option order.
+        resp3 = client.post(
+            "/api/search",
+            json={
+                "title": "栈的特点是什么？",
+                "type": "single",
+                "options": "A. 后进先出\nB. 先进先出",
+                "session_id": "cache-remap-session",
+            },
+        )
+        self.assertEqual(resp3.get_json()["code"], 1)
+        cached_records = [r for r in self.record_store.list_records() if r["from_cache"]]
+        self.assertEqual(len(cached_records), 1)
+        self.assertEqual(cached_records[0]["ai_selected_indices"], [0])
+        self.assertEqual(cached_records[0]["provider"], "deepseek")
+        self.assertEqual(call_count, 1)
 
         # Settings mask check
         s_resp = client.get("/api/settings").get_json()

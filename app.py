@@ -8,9 +8,16 @@ from typing import Any
 
 from flask import Flask, Response, jsonify, request, send_from_directory
 
-from config import AppSettings, SettingsStore, mask_secret
+from config import SettingsStore, mask_secret
 from intervention import InterventionManager
-from solver import DeepSeekSolver, normalize_question_type, parse_options
+from providers import get_provider, get_provider_catalog, models_with_updates
+from solver import (
+    AIProviderError,
+    AISolver,
+    match_answer_indices,
+    normalize_question_type,
+    parse_options,
+)
 from storage import RecordStore, compute_question_hash
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
@@ -20,7 +27,7 @@ def build_ocs_wrapper_config(host: str = "127.0.0.1", port: int = 8765) -> list[
     """Return the AnswererWrapper JSON config for OCS v5.x."""
     return [
         {
-            "name": "DeepSeek AI 本地核对题库",
+            "name": "多模型 AI 本地核对题库",
             "homepage": f"http://{host}:{port}",
             "url": f"http://{host}:{port}/api/search",
             "method": "post",
@@ -44,13 +51,13 @@ def create_app(
     *,
     settings_store: SettingsStore | None = None,
     record_store: RecordStore | None = None,
-    solver: DeepSeekSolver | None = None,
+    solver: AISolver | None = None,
     intervention: InterventionManager | None = None,
 ) -> Flask:
     app = Flask(__name__, static_folder=str(WEB_DIR), static_url_path="/static")
     settings_store = settings_store or SettingsStore()
     record_store = record_store or RecordStore()
-    solver = solver or DeepSeekSolver()
+    solver = solver or AISolver()
     intervention = intervention or InterventionManager()
 
     @app.after_request
@@ -70,9 +77,12 @@ def create_app(
         return jsonify(
             {
                 "ok": True,
-                "model": settings.deepseek_model,
+                "provider": settings.api_provider,
+                "provider_label": settings.provider_spec.label,
+                "model": settings.model,
                 "thinking_mode": settings.thinking_mode,
-                "has_api_key": bool(settings.deepseek_api_key),
+                "reasoning_effort": settings.reasoning_effort,
+                "has_api_key": bool(settings.api_key),
                 "pending_interventions": intervention.list_pending_ids(),
             }
         )
@@ -83,26 +93,49 @@ def create_app(
         host = "127.0.0.1" if settings.host == "0.0.0.0" else settings.host
         return jsonify(build_ocs_wrapper_config(host=host, port=settings.port))
 
+    @app.route("/api/providers", methods=["GET"])
+    def providers_endpoint() -> Response:
+        return jsonify({"providers": get_provider_catalog()})
+
+    @app.route("/api/models", methods=["POST"])
+    def models_endpoint() -> Response:
+        payload = request.get_json(silent=True) or {}
+        provider_id = str(payload.get("api_provider") or "").strip() or None
+        settings = settings_store.get()
+        try:
+            model_ids = solver.list_models(settings, provider_override=provider_id)
+            actual_provider = provider_id or settings.api_provider
+            return jsonify(
+                {
+                    "ok": True,
+                    "provider": get_provider(actual_provider).id,
+                    "models": models_with_updates(actual_provider, model_ids),
+                    "online_count": len(model_ids),
+                }
+            )
+        except (AIProviderError, ValueError) as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+    def settings_data() -> dict[str, Any]:
+        settings = settings_store.get()
+        data = settings.to_public_dict()
+        data["has_api_key"] = bool(settings.api_key)
+        data["api_key_masked"] = mask_secret(settings.api_key)
+        data["deepseek_api_key"] = "__KEEP__" if settings.deepseek_api_key else ""
+        data["deepseek_api_key_masked"] = mask_secret(settings.deepseek_api_key)
+        return data
+
     @app.route("/api/settings", methods=["GET", "POST"])
     def settings_endpoint() -> Response:
         if request.method == "GET":
-            s = settings_store.get()
-            data = s.model_dump()
-            data["has_api_key"] = bool(s.deepseek_api_key)
-            data["deepseek_api_key_masked"] = mask_secret(s.deepseek_api_key)
-            data["deepseek_api_key"] = "__KEEP__" if s.deepseek_api_key else ""
-            return jsonify(data)
+            return jsonify(settings_data())
 
         payload = request.get_json(silent=True) or {}
         try:
-            updated = settings_store.update(payload)
+            settings_store.update(payload)
         except Exception as exc:
             return jsonify({"ok": False, "error": str(exc)}), 400
-        out = updated.model_dump()
-        out["has_api_key"] = bool(updated.deepseek_api_key)
-        out["deepseek_api_key_masked"] = mask_secret(updated.deepseek_api_key)
-        out["deepseek_api_key"] = "__KEEP__" if updated.deepseek_api_key else ""
-        return jsonify({"ok": True, "settings": out})
+        return jsonify({"ok": True, "settings": settings_data()})
 
     @app.route("/api/test-connection", methods=["POST"])
     def test_connection() -> Response:
@@ -150,7 +183,12 @@ def create_app(
 
         # Check cache for exact question (regardless of randomized option order)
         if settings.use_cache:
-            cached = record_store.find_cached_answer(q_hash)
+            cached = record_store.find_cached_answer(
+                q_hash,
+                provider=settings.api_provider,
+                model=settings.model,
+                course_hint=settings.course_hint,
+            )
             if cached:
                 t0 = time.monotonic()
                 solver.apply_anti_fast_delay(
@@ -163,7 +201,11 @@ def create_app(
                     r
                     for r in record_store.list_records(session_id=session_id)
                     if r["question_hash"] == q_hash
+                    and r["provider"] == settings.api_provider
+                    and r["model"] == settings.model
+                    and r["course_hint"] == settings.course_hint
                 ]
+                cached_indices = match_answer_indices(cached_answer, options)
                 if not existing_in_session:
                     record_store.create_record(
                         session_id=session_id,
@@ -172,13 +214,15 @@ def create_app(
                         q_type=q_type,
                         options=options,
                         ai_answer=cached["ai_answer"],
-                        ai_selected_indices=cached["ai_selected_indices"],
+                        ai_selected_indices=cached_indices,
                         confidence=cached["confidence"],
                         uncertain=cached["uncertain"],
                         uncertainty_reason=cached["uncertainty_reason"],
                         reasoning=cached["reasoning"],
                         status=cached["status"],
                         model=cached["model"],
+                        provider=settings.api_provider,
+                        course_hint=settings.course_hint,
                         elapsed_ms=0,
                         from_cache=True,
                         human_answer=cached["human_answer"],
@@ -201,24 +245,29 @@ def create_app(
             enforce_delay=True,
         )
 
+        def persist_current_result(status: str) -> dict[str, Any]:
+            return record_store.create_record(
+                session_id=session_id,
+                question_hash=q_hash,
+                title=title,
+                q_type=q_type,
+                options=options,
+                ai_answer=result.answer,
+                ai_selected_indices=result.selected_indices,
+                confidence=result.confidence,
+                uncertain=result.uncertain,
+                uncertainty_reason=result.uncertainty_reason if result.uncertain else "",
+                reasoning=result.explanation,
+                status=status,
+                model=result.model,
+                provider=settings.api_provider,
+                course_hint=settings.course_hint,
+                elapsed_ms=result.elapsed_ms,
+            )
+
         if result.uncertain:
-            if settings.uncertain_mode == "wait_human":
-                rec = record_store.create_record(
-                    session_id=session_id,
-                    question_hash=q_hash,
-                    title=title,
-                    q_type=q_type,
-                    options=options,
-                    ai_answer=result.answer,
-                    ai_selected_indices=result.selected_indices,
-                    confidence=result.confidence,
-                    uncertain=True,
-                    uncertainty_reason=result.uncertainty_reason,
-                    reasoning=result.explanation,
-                    status="waiting_human",
-                    model=result.model,
-                    elapsed_ms=result.elapsed_ms,
-                )
+            if settings.uncertain_mode == "wait_human" and not result.error_type:
+                rec = persist_current_result("waiting_human")
                 intervention.register(rec["id"])
                 decision = intervention.wait(
                     rec["id"], timeout=float(settings.human_wait_timeout_seconds)
@@ -259,23 +308,7 @@ def create_app(
                     }
                 )
 
-            # skip_and_flag mode
-            rec = record_store.create_record(
-                session_id=session_id,
-                question_hash=q_hash,
-                title=title,
-                q_type=q_type,
-                options=options,
-                ai_answer=result.answer,
-                ai_selected_indices=result.selected_indices,
-                confidence=result.confidence,
-                uncertain=True,
-                uncertainty_reason=result.uncertainty_reason,
-                reasoning=result.explanation,
-                status="skipped_uncertain",
-                model=result.model,
-                elapsed_ms=result.elapsed_ms,
-            )
+            rec = persist_current_result("skipped_uncertain")
             return jsonify(
                 {
                     "code": 0,
@@ -283,25 +316,11 @@ def create_app(
                     "answer": "",
                     "record_id": rec["id"],
                     "reason": result.uncertainty_reason,
+                    "error_type": result.error_type,
                 }
             )
 
-        rec = record_store.create_record(
-            session_id=session_id,
-            question_hash=q_hash,
-            title=title,
-            q_type=q_type,
-            options=options,
-            ai_answer=result.answer,
-            ai_selected_indices=result.selected_indices,
-            confidence=result.confidence,
-            uncertain=False,
-            uncertainty_reason="",
-            reasoning=result.explanation,
-            status="answered",
-            model=result.model,
-            elapsed_ms=result.elapsed_ms,
-        )
+        rec = persist_current_result("answered")
         return jsonify(
             {
                 "code": 1,
@@ -379,22 +398,31 @@ def create_app(
             return jsonify({"ok": False, "error": "Record not found"}), 404
         payload = request.get_json(silent=True) or {}
         settings = settings_store.get()
-        model_override = str(payload.get("model") or "").strip()
-        thinking_override = str(payload.get("thinking_mode") or "").strip()
-        updates: dict[str, Any] = {
-            "deepseek_model": model_override or settings.deepseek_model,
-            "min_delay_seconds": 0.0,
-            "max_delay_seconds": 0.0,
-        }
-        if thinking_override in ("enabled", "disabled"):
-            updates["thinking_mode"] = thinking_override
-        effective_settings: AppSettings = settings.model_copy(update=updates)
+        provider_id = str(
+            payload.get("api_provider") or rec.get("provider") or settings.api_provider
+        )
+        provider = get_provider(provider_id)
+        connection = settings.connection_for(provider.id)
+        model_override = str(payload.get("model") or connection.model).strip()
+        thinking_override = str(payload.get("thinking_mode") or settings.thinking_mode)
+        if thinking_override not in ("enabled", "disabled"):
+            thinking_override = settings.thinking_mode
+        effort_override = str(payload.get("reasoning_effort") or settings.reasoning_effort)
+        if effort_override not in ("low", "high", "max"):
+            effort_override = settings.reasoning_effort
+        effective_settings = settings.model_copy(
+            update={"min_delay_seconds": 0.0, "max_delay_seconds": 0.0}
+        )
         res = solver.solve(
             title=rec["title"],
             q_type=rec["q_type"],
             options=rec["options"],
             settings=effective_settings,
             enforce_delay=False,
+            provider_override=provider.id,
+            model_override=model_override,
+            thinking_override=thinking_override,
+            reasoning_effort_override=effort_override,
         )
         new_status = "skipped_uncertain" if res.uncertain else "answered"
         updated = record_store.update_record(
@@ -407,9 +435,33 @@ def create_app(
             reasoning=res.explanation,
             status=new_status,
             model=res.model,
+            provider=provider.id,
+            course_hint=settings.course_hint,
             elapsed_ms=res.elapsed_ms,
+            human_answer="",
+            reviewed=False,
         )
-        return jsonify({"ok": True, "record": updated})
+        woke_up = False
+        if record_id in intervention.list_pending_ids():
+            woke_up = intervention.resolve(
+                record_id,
+                action="skip" if res.uncertain else "confirm",
+                answer="" if res.uncertain else res.answer,
+            )
+        if res.error_type:
+            return (
+                jsonify(
+                    {
+                        "ok": False,
+                        "error": res.uncertainty_reason,
+                        "error_type": res.error_type,
+                        "record": updated,
+                        "woke_up_ocs": woke_up,
+                    }
+                ),
+                400,
+            )
+        return jsonify({"ok": True, "record": updated, "woke_up_ocs": woke_up})
 
     @app.route("/api/export/markdown", methods=["GET"])
     def export_markdown() -> Response:

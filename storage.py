@@ -71,6 +71,8 @@ class RecordStore:
                     human_answer TEXT NOT NULL DEFAULT '',
                     reviewed INTEGER NOT NULL DEFAULT 0,
                     model TEXT NOT NULL DEFAULT '',
+                    provider TEXT NOT NULL DEFAULT 'deepseek',
+                    course_hint TEXT NOT NULL DEFAULT '',
                     elapsed_ms INTEGER NOT NULL DEFAULT 0,
                     from_cache INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL,
@@ -78,8 +80,26 @@ class RecordStore:
                 )
                 """
             )
+            columns = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(question_records)").fetchall()
+            }
+            if "provider" not in columns:
+                conn.execute(
+                    "ALTER TABLE question_records "
+                    "ADD COLUMN provider TEXT NOT NULL DEFAULT 'deepseek'"
+                )
+            if "course_hint" not in columns:
+                conn.execute(
+                    "ALTER TABLE question_records "
+                    "ADD COLUMN course_hint TEXT NOT NULL DEFAULT ''"
+                )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_records_hash ON question_records(question_hash)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_records_cache "
+                "ON question_records(question_hash, provider, model)"
             )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_records_session ON question_records(session_id)"
@@ -118,6 +138,8 @@ class RecordStore:
         elapsed_ms: int,
         from_cache: bool = False,
         human_answer: str = "",
+        provider: str = "deepseek",
+        course_hint: str = "",
     ) -> dict[str, Any]:
         now = utc_now_iso()
         with self._lock, self._connect() as conn:
@@ -127,8 +149,9 @@ class RecordStore:
                     session_id, question_hash, title, q_type, options_json,
                     ai_answer, ai_selected_indices_json, confidence, uncertain,
                     uncertainty_reason, reasoning, status, human_answer,
-                    reviewed, model, elapsed_ms, from_cache, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
+                    reviewed, model, provider, course_hint, elapsed_ms,
+                    from_cache, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     session_id,
@@ -145,6 +168,8 @@ class RecordStore:
                     status,
                     human_answer,
                     model,
+                    provider,
+                    course_hint,
                     int(elapsed_ms),
                     1 if from_cache else 0,
                     now,
@@ -173,6 +198,8 @@ class RecordStore:
             "human_answer",
             "reviewed",
             "model",
+            "provider",
+            "course_hint",
             "elapsed_ms",
         }
         updates: dict[str, Any] = {}
@@ -204,18 +231,34 @@ class RecordStore:
             ).fetchone()
             return self._row_to_dict(row) if row else None
 
-    def find_cached_answer(self, question_hash: str) -> dict[str, Any] | None:
+    def find_cached_answer(
+        self,
+        question_hash: str,
+        provider: str | None = None,
+        model: str | None = None,
+        course_hint: str | None = None,
+    ) -> dict[str, Any] | None:
+        clauses = ["question_hash = ?"]
+        params: list[Any] = [question_hash]
+        for column, value in (
+            ("provider", provider),
+            ("model", model),
+            ("course_hint", course_hint),
+        ):
+            if value is not None:
+                clauses.append(f"{column} = ?")
+                params.append(value)
+        clauses.extend(
+            [
+                "status IN ('answered', 'human_confirmed')",
+                "(human_answer != '' OR ai_answer != '')",
+            ]
+        )
+        where = " AND ".join(clauses)
         with self._lock, self._connect() as conn:
             row = conn.execute(
-                """
-                SELECT * FROM question_records
-                WHERE question_hash = ?
-                  AND status IN ('answered', 'human_confirmed')
-                  AND (human_answer != '' OR ai_answer != '')
-                ORDER BY id DESC
-                LIMIT 1
-                """,
-                (question_hash,),
+                f"SELECT * FROM question_records WHERE {where} ORDER BY id DESC LIMIT 1",
+                params,
             ).fetchone()
             return self._row_to_dict(row) if row else None
 
@@ -278,7 +321,12 @@ class RecordStore:
             s_label = status_labels.get(rec["status"], rec["status"])
             lines.append(f"## {idx}. 【{t_label}】{rec['title']}")
             lines.append(
-                f"- **状态**：{s_label} | **置信度**：{rec['confidence']:.0%} | **人工核对**：{'已核对' if rec['reviewed'] else '未核对'}"
+                f"- **状态**：{s_label} | **置信度**：{rec['confidence']:.0%} | "
+                f"**人工核对**：{'已核对' if rec['reviewed'] else '未核对'}"
+            )
+            lines.append(
+                f"- **服务商**：{rec.get('provider', 'deepseek')} | "
+                f"**模型**：{rec['model'] or '未知'}"
             )
             if rec["options"]:
                 lines.append("- **选项**：")

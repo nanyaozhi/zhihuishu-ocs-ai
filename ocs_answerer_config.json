@@ -1,6 +1,6 @@
 [
   {
-    "name": "DeepSeek AI 本地核对题库",
+    "name": "多模型 AI 本地核对题库",
     "homepage": "http://127.0.0.1:8765",
     "url": "http://127.0.0.1:8765/api/search",
     "method": "post",

@@ -12,6 +12,7 @@ from typing import Any, Callable
 import httpx
 
 from config import AppSettings
+from providers import build_chat_request, build_models_request, get_provider
 
 OPTION_PREFIX_RE = re.compile(r"^\s*[\(（]?([A-Ha-h])[\.、．)）:：]\s*")
 STANDALONE_LABEL_RE = re.compile(
@@ -122,7 +123,7 @@ def extract_json_object(text: str) -> dict[str, Any]:
         data = json.loads(candidate)
         if isinstance(data, dict):
             return data
-    raise ValueError("DeepSeek 返回内容不是有效的 JSON 对象")
+    raise ValueError("AI 返回内容不是有效的 JSON 对象")
 
 
 def _match_fallback_indices(answer_text: str, options: list[str]) -> list[int]:
@@ -154,6 +155,11 @@ def _match_fallback_indices(answer_text: str, options: list[str]) -> list[int]:
     return matched
 
 
+def match_answer_indices(answer_text: str, options: list[str]) -> list[int]:
+    """将缓存中的答案文本重新映射到当前选项顺序。"""
+    return _match_fallback_indices(answer_text, options)
+
+
 @dataclass
 class SolveResult:
     answer: str
@@ -165,10 +171,17 @@ class SolveResult:
     model: str
     elapsed_ms: int
     error: str = ""
+    error_type: str = ""
+
+
+class AIProviderError(Exception):
+    def __init__(self, message: str, error_type: str = "http") -> None:
+        super().__init__(message)
+        self.error_type = error_type
 
 
 class DeepSeekSolver:
-    """Calls DeepSeek Chat Completions API and produces validated OCS answers."""
+    """调用多家 OpenAI 兼容服务，并生成经过校验的 OCS 答案。"""
 
     def __init__(
         self,
@@ -247,26 +260,36 @@ class DeepSeekSolver:
         options: list[str],
         settings: AppSettings,
         enforce_delay: bool = True,
+        provider_override: str | None = None,
+        model_override: str | None = None,
+        thinking_override: str | None = None,
+        reasoning_effort_override: str | None = None,
+        base_url_override: str | None = None,
+        api_key_override: str | None = None,
     ) -> SolveResult:
         start = time.monotonic()
-        if not settings.deepseek_api_key.strip():
-            return SolveResult(
-                answer="",
-                selected_indices=[],
-                confidence=0.0,
-                uncertain=True,
-                uncertainty_reason="尚未配置 DeepSeek API Key",
-                explanation="请先在控制台配置 DEEPSEEK_API_KEY 后再试。",
-                model=settings.deepseek_model,
-                elapsed_ms=int((time.monotonic() - start) * 1000),
-                error="missing_api_key",
-            )
+        provider_id = provider_override or settings.api_provider
+        provider = get_provider(provider_id)
+        connection = settings.connection_for(provider.id)
+        model = (model_override or connection.model).strip()
+        base_url = (base_url_override or connection.base_url).strip()
+        api_key = (
+            api_key_override if api_key_override is not None else connection.api_key
+        ).strip()
+        thinking_mode = thinking_override or settings.thinking_mode
+        reasoning_effort = reasoning_effort_override or settings.reasoning_effort
 
-        base_url = settings.deepseek_base_url.rstrip("/")
-        if base_url.endswith("/v1"):
-            endpoint = f"{base_url}/chat/completions"
-        else:
-            endpoint = f"{base_url}/v1/chat/completions"
+        if not api_key:
+            return self._failure_result(
+                settings=settings,
+                start=start,
+                model=model,
+                reason=f"尚未配置 {provider.label} API Key",
+                error="missing_api_key",
+                error_type="config",
+                enforce_delay=enforce_delay,
+                explanation=f"请先在控制台配置 {provider.api_key_env} 后再试。",
+            )
 
         messages = self.build_messages(
             title=title,
@@ -274,71 +297,50 @@ class DeepSeekSolver:
             options=options,
             course_hint=settings.course_hint,
         )
-        payload: dict[str, Any] = {
-            "model": settings.deepseek_model,
-            "messages": messages,
-        }
-        is_legacy_reasoner = "reasoner" in settings.deepseek_model.lower()
-        if not is_legacy_reasoner:
-            payload["thinking"] = {"type": settings.thinking_mode}
-            payload["response_format"] = {"type": "json_object"}
-            if settings.thinking_mode == "disabled":
-                payload["temperature"] = 0.1
-
+        endpoint, payload, _ = build_chat_request(
+            provider.id,
+            base_url,
+            model,
+            messages,
+            thinking_mode,
+            reasoning_effort,
+        )
         headers = {
-            "Authorization": f"Bearer {settings.deepseek_api_key.strip()}",
+            "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
         }
 
         try:
-            with httpx.Client(
-                timeout=httpx.Timeout(60.0, connect=10.0),
-                transport=self._transport,
-            ) as client:
-                resp = client.post(endpoint, headers=headers, json=payload)
-                resp.raise_for_status()
-                body = resp.json()
-        except Exception as exc:
-            if enforce_delay:
-                self.apply_anti_fast_delay(
-                    time.monotonic() - start,
-                    settings.min_delay_seconds,
-                    settings.max_delay_seconds,
-                )
-            return SolveResult(
-                answer="",
-                selected_indices=[],
-                confidence=0.0,
-                uncertain=True,
-                uncertainty_reason=f"调用 DeepSeek API 失败：{exc}",
-                explanation="",
-                model=settings.deepseek_model,
-                elapsed_ms=int((time.monotonic() - start) * 1000),
-                error=str(exc),
+            raw_content, reasoning_content = self._request_chat(
+                endpoint=endpoint,
+                headers=headers,
+                payload=payload,
+                provider_label=provider.label,
+                stream=bool(payload.get("stream")),
             )
-
-        try:
-            choice_msg = body["choices"][0]["message"]
-            raw_content = choice_msg.get("content") or ""
-            reasoning_content = choice_msg.get("reasoning_content") or ""
             parsed = extract_json_object(raw_content)
-        except Exception as exc:
-            if enforce_delay:
-                self.apply_anti_fast_delay(
-                    time.monotonic() - start,
-                    settings.min_delay_seconds,
-                    settings.max_delay_seconds,
-                )
-            return SolveResult(
-                answer="",
-                selected_indices=[],
-                confidence=0.0,
-                uncertain=True,
-                uncertainty_reason=f"解析 AI 返回结果失败：{exc}",
-                explanation=raw_content if "raw_content" in locals() else "",
-                model=settings.deepseek_model,
-                elapsed_ms=int((time.monotonic() - start) * 1000),
+        except AIProviderError as exc:
+            return self._failure_result(
+                settings=settings,
+                start=start,
+                model=model,
+                reason=str(exc),
                 error=str(exc),
+                error_type=exc.error_type,
+                enforce_delay=enforce_delay,
+                explanation=locals().get("raw_content", ""),
+            )
+        except (ValueError, TypeError, KeyError, IndexError) as exc:
+            message = f"解析 {provider.label} 返回结果失败：{exc}"
+            return self._failure_result(
+                settings=settings,
+                start=start,
+                model=model,
+                reason=message,
+                error=str(exc),
+                error_type="parse",
+                enforce_delay=enforce_delay,
+                explanation=locals().get("raw_content", ""),
             )
 
         result = self._validate_parsed(
@@ -348,8 +350,8 @@ class DeepSeekSolver:
             options=options,
             settings=settings,
             elapsed_ms=0,
+            model=model,
         )
-
         if enforce_delay:
             self.apply_anti_fast_delay(
                 time.monotonic() - start,
@@ -358,6 +360,213 @@ class DeepSeekSolver:
             )
         result.elapsed_ms = int((time.monotonic() - start) * 1000)
         return result
+
+    def _failure_result(
+        self,
+        *,
+        settings: AppSettings,
+        start: float,
+        model: str,
+        reason: str,
+        error: str,
+        error_type: str,
+        enforce_delay: bool,
+        explanation: str = "",
+    ) -> SolveResult:
+        if enforce_delay:
+            self.apply_anti_fast_delay(
+                time.monotonic() - start,
+                settings.min_delay_seconds,
+                settings.max_delay_seconds,
+            )
+        return SolveResult(
+            answer="",
+            selected_indices=[],
+            confidence=0.0,
+            uncertain=True,
+            uncertainty_reason=reason,
+            explanation=explanation,
+            model=model,
+            elapsed_ms=int((time.monotonic() - start) * 1000),
+            error=error,
+            error_type=error_type,
+        )
+
+    def _request_chat(
+        self,
+        *,
+        endpoint: str,
+        headers: dict[str, str],
+        payload: dict[str, Any],
+        provider_label: str,
+        stream: bool,
+    ) -> tuple[str, str]:
+        try:
+            with httpx.Client(
+                timeout=httpx.Timeout(60.0, connect=10.0),
+                transport=self._transport,
+            ) as client:
+                if stream:
+                    with client.stream(
+                        "POST", endpoint, headers=headers, json=payload
+                    ) as response:
+                        self._raise_for_status(response, provider_label)
+                        return self._parse_stream_response(response, provider_label)
+                response = client.post(endpoint, headers=headers, json=payload)
+                self._raise_for_status(response, provider_label)
+                return self._parse_message_payload(response.json(), provider_label)
+        except AIProviderError:
+            raise
+        except httpx.TimeoutException as exc:
+            raise AIProviderError(
+                f"调用 {provider_label} API 超时：{exc}", "timeout"
+            ) from exc
+        except httpx.RequestError as exc:
+            raise AIProviderError(
+                f"连接 {provider_label} API 失败：{exc}", "network"
+            ) from exc
+        except (ValueError, TypeError, KeyError, IndexError) as exc:
+            raise AIProviderError(
+                f"解析 {provider_label} API 响应失败：{exc}", "parse"
+            ) from exc
+
+    @staticmethod
+    def _raise_for_status(response: httpx.Response, provider_label: str) -> None:
+        if not response.is_error:
+            return
+        response.read()
+        detail = response.text.strip()[:500]
+        if response.status_code in (401, 403):
+            error_type = "auth"
+            prefix = "API Key 无效或没有权限"
+        elif response.status_code == 429:
+            error_type = "rate_limit"
+            prefix = "API 请求受到限流"
+        else:
+            error_type = "http"
+            prefix = "API 请求失败"
+        message = (
+            f"{provider_label} {prefix}（HTTP {response.status_code}）"
+            + (f"：{detail}" if detail else "")
+        )
+        raise AIProviderError(message, error_type)
+
+    @classmethod
+    def _parse_message_payload(
+        cls, body: dict[str, Any], provider_label: str
+    ) -> tuple[str, str]:
+        choices = body.get("choices")
+        if not isinstance(choices, list) or not choices:
+            raise AIProviderError(f"{provider_label} 响应缺少 choices", "parse")
+        first = choices[0] if isinstance(choices[0], dict) else {}
+        message = first.get("message") or first.get("delta") or {}
+        if not isinstance(message, dict):
+            raise AIProviderError(f"{provider_label} 响应缺少有效 message", "parse")
+        content = cls._text_content(message.get("content"))
+        reasoning = cls._text_content(message.get("reasoning_content"))
+        if not content and not reasoning:
+            raise AIProviderError(f"{provider_label} 未返回答案内容", "parse")
+        return content, reasoning
+
+    @classmethod
+    def _parse_stream_response(
+        cls, response: httpx.Response, provider_label: str
+    ) -> tuple[str, str]:
+        content_parts: list[str] = []
+        reasoning_parts: list[str] = []
+        for line in response.iter_lines():
+            if not line or line.startswith(":") or not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if not data:
+                continue
+            if data == "[DONE]":
+                break
+            try:
+                chunk = json.loads(data)
+            except json.JSONDecodeError as exc:
+                raise AIProviderError(
+                    f"{provider_label} 流式响应包含非法 JSON：{data[:160]}", "parse"
+                ) from exc
+            choices = chunk.get("choices") if isinstance(chunk, dict) else None
+            if not isinstance(choices, list) or not choices:
+                continue
+            first = choices[0] if isinstance(choices[0], dict) else {}
+            delta = first.get("delta") or first.get("message") or {}
+            if not isinstance(delta, dict):
+                continue
+            content_parts.append(cls._text_content(delta.get("content")))
+            reasoning_parts.append(cls._text_content(delta.get("reasoning_content")))
+        content = "".join(content_parts)
+        reasoning = "".join(reasoning_parts)
+        if not content and not reasoning:
+            raise AIProviderError(f"{provider_label} 流式响应未包含答案", "parse")
+        return content, reasoning
+
+    @staticmethod
+    def _text_content(value: Any) -> str:
+        if isinstance(value, str):
+            return value
+        if isinstance(value, list):
+            parts: list[str] = []
+            for item in value:
+                if isinstance(item, str):
+                    parts.append(item)
+                elif isinstance(item, dict):
+                    text = item.get("text")
+                    if isinstance(text, str):
+                        parts.append(text)
+            return "".join(parts)
+        return ""
+
+    def list_models(
+        self, settings: AppSettings, provider_override: str | None = None
+    ) -> list[str]:
+        provider = get_provider(provider_override or settings.api_provider)
+        connection = settings.connection_for(provider.id)
+        if not connection.api_key.strip():
+            raise AIProviderError(f"尚未配置 {provider.label} API Key", "config")
+        endpoint = build_models_request(provider.id, connection.base_url)
+        headers = {"Authorization": f"Bearer {connection.api_key.strip()}"}
+        try:
+            with httpx.Client(
+                timeout=httpx.Timeout(20.0, connect=10.0),
+                transport=self._transport,
+            ) as client:
+                response = client.get(endpoint, headers=headers)
+                self._raise_for_status(response, provider.label)
+                body = response.json()
+        except AIProviderError:
+            raise
+        except httpx.TimeoutException as exc:
+            raise AIProviderError(
+                f"获取 {provider.label} 模型列表超时", "timeout"
+            ) from exc
+        except httpx.RequestError as exc:
+            raise AIProviderError(
+                f"连接 {provider.label} 失败：{exc}", "network"
+            ) from exc
+        except ValueError as exc:
+            raise AIProviderError(
+                f"{provider.label} 模型列表不是有效 JSON", "parse"
+            ) from exc
+
+        items = body.get("data", body.get("models", [])) if isinstance(body, dict) else []
+        if not isinstance(items, list):
+            raise AIProviderError(f"{provider.label} 模型列表格式不受支持", "parse")
+        model_ids: list[str] = []
+        for item in items:
+            if isinstance(item, dict):
+                model_id = item.get("id") or item.get("name")
+            else:
+                model_id = item
+            if (
+                isinstance(model_id, str)
+                and model_id.strip()
+                and model_id not in model_ids
+            ):
+                model_ids.append(model_id.strip())
+        return model_ids
 
     @staticmethod
     def _validate_parsed(
@@ -368,6 +577,7 @@ class DeepSeekSolver:
         options: list[str],
         settings: AppSettings,
         elapsed_ms: int,
+        model: str,
     ) -> SolveResult:
         raw_conf = parsed.get("confidence", 0.5)
         try:
@@ -444,6 +654,9 @@ class DeepSeekSolver:
             uncertain=uncertain,
             uncertainty_reason=uncertainty_reason,
             explanation=explanation,
-            model=settings.deepseek_model,
+            model=model,
             elapsed_ms=elapsed_ms,
         )
+
+
+AISolver = DeepSeekSolver
