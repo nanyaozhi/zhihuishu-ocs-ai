@@ -12,7 +12,16 @@
     "data": {
       "title": "${title}",
       "type": "${type}",
-      "options": "${options}"
+      "options": "${options}",
+      "suggestion_title": {
+        "handler": "return (env)=> env.suggestion_title || env.title"
+      },
+      "suggestion_options": {
+        "handler": "return (env)=> env.suggestion_options || env.options"
+      },
+      "images": {
+        "handler": "return (env)=> Array.isArray(env.images) ? env.images : []"
+      }
     },
     "handler": "return (res) => (res && res.code === 1 && res.answer) ? [res.question, res.answer] : undefined"
   }

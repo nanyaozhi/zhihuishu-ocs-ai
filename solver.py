@@ -192,8 +192,13 @@ class DeepSeekSolver:
         self._sleep = sleep_fn
 
     def build_messages(
-        self, title: str, q_type: str, options: list[str], course_hint: str = ""
-    ) -> list[dict[str, str]]:
+        self,
+        title: str,
+        q_type: str,
+        options: list[str],
+        course_hint: str = "",
+        images: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
         type_names = {
             "single": "单选题",
             "multiple": "多选题",
@@ -232,6 +237,31 @@ class DeepSeekSolver:
         else:
             user_lines.append("（本题无选项列表，请按填空题或判断题直接给出 answer_text）")
 
+        image_list = images or []
+        if image_list:
+            system_prompt += (
+                "\n图片题补充规则：文字中的[图片N]与随附图片顺序一一对应。"
+                "先读取图片标题、坐标轴、单位、图例、数据标签和选项内容；"
+                "不得猜测看不清或缺失的图片，无法辨认时必须返回 uncertain=true。"
+            )
+            user_lines.append(
+                f"本题包含 {len(image_list)} 张图片，请结合[图片N]占位符逐张分析。"
+            )
+            content: list[dict[str, Any]] = [
+                {"type": "text", "text": "\n".join(user_lines)}
+            ]
+            content.extend(
+                {
+                    "type": "image_url",
+                    "image_url": {"url": image_data_url},
+                }
+                for image_data_url in image_list
+            )
+            return [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": content},
+            ]
+
         return [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": "\n".join(user_lines)},
@@ -259,6 +289,7 @@ class DeepSeekSolver:
         q_type: str,
         options: list[str],
         settings: AppSettings,
+        images: list[str] | None = None,
         enforce_delay: bool = True,
         provider_override: str | None = None,
         model_override: str | None = None,
@@ -278,6 +309,8 @@ class DeepSeekSolver:
         ).strip()
         thinking_mode = thinking_override or settings.thinking_mode
         reasoning_effort = reasoning_effort_override or settings.reasoning_effort
+        image_list = images or []
+        model_capability = provider.model_for(model)
 
         if not api_key:
             return self._failure_result(
@@ -290,12 +323,34 @@ class DeepSeekSolver:
                 enforce_delay=enforce_delay,
                 explanation=f"请先在控制台配置 {provider.api_key_env} 后再试。",
             )
+        if image_list and not model_capability.vision:
+            return self._failure_result(
+                settings=settings,
+                start=start,
+                model=model,
+                reason=f"模型 {model} 未声明视觉能力，无法处理图片题",
+                error="vision_unsupported",
+                error_type="vision_unsupported",
+                enforce_delay=enforce_delay,
+                explanation="请切换到支持图片输入的模型，或改用纯文字题。",
+            )
+        if len(image_list) > model_capability.max_images:
+            return self._failure_result(
+                settings=settings,
+                start=start,
+                model=model,
+                reason=f"模型 {model} 单题最多支持 {model_capability.max_images} 张图片",
+                error="image_count",
+                error_type="image_count",
+                enforce_delay=enforce_delay,
+            )
 
         messages = self.build_messages(
             title=title,
             q_type=q_type,
             options=options,
             course_hint=settings.course_hint,
+            images=image_list,
         )
         endpoint, payload, _ = build_chat_request(
             provider.id,
@@ -304,6 +359,7 @@ class DeepSeekSolver:
             messages,
             thinking_mode,
             reasoning_effort,
+            has_images=bool(image_list),
         )
         headers = {
             "Authorization": f"Bearer {api_key}",

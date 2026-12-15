@@ -461,6 +461,42 @@
       margin: 6px 0 10px;
       white-space: pre-wrap;
     }
+    .question-media {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin: 8px 0 12px;
+    }
+    .media-thumb {
+      position: relative;
+      display: block;
+      width: 112px;
+      height: 84px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #f8fafc;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    .media-thumb:hover {
+      border-color: #93c5fd;
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
+    }
+    .media-thumb img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    .media-thumb span {
+      position: absolute;
+      right: 4px;
+      bottom: 4px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: rgba(15, 23, 42, 0.78);
+      color: #fff;
+      font-size: 10px;
+    }
     .options-list {
       list-style: none;
       padding: 0;
@@ -1111,7 +1147,8 @@
       const capabilities = [
         model.thinking === "always" ? "仅支持思考模式" : model.thinking === "none" ? "不支持思考" : "支持切换思考",
         model.json_mode ? "支持 JSON Mode" : "使用提示词约束 JSON",
-        model.stream_required ? "使用流式响应" : "使用非流式响应"
+        model.stream_required ? "使用流式响应" : "使用非流式响应",
+        model.vision ? `支持图片题（最多 ${model.max_images} 张）` : "纯文本模型"
       ];
       hint.textContent = capabilities.join(" · ");
     }
@@ -1260,6 +1297,20 @@
       `;
     }
 
+    function renderQuestionMedia(rec) {
+      const images = rec.images || [];
+      if (!images.length) return "";
+      return `<div class="question-media">${images.map((image, index) => {
+        const url = `/api/media/${encodeURIComponent(image.file)}`;
+        return `
+          <a class="media-thumb" href="${url}" target="_blank" rel="noopener noreferrer" title="查看题目图片 ${index + 1}">
+            <img src="${url}" alt="题目图片 ${index + 1}" loading="lazy" />
+            <span>图片 ${index + 1}</span>
+          </a>
+        `;
+      }).join("")}</div>`;
+    }
+
     async function fetchRecords(forceRender = false) {
       try {
         const res = await fetch("/api/records");
@@ -1341,7 +1392,8 @@
             </div>
             <button onclick="reask(${rec.id}, true)">🧠 旗舰模型深度重算</button>
           </div>
-          <div class="q-title">${escapeHtml(rec.title)}</div>
+          <div class="q-title">${escapeHtml(rec.prompt_title || rec.title)}</div>
+          ${renderQuestionMedia(rec)}
           ${rec.uncertainty_reason ? `<div style="color:var(--danger);font-size:13px;margin-bottom:8px;"><strong>不确定原因：</strong>${escapeHtml(rec.uncertainty_reason)}</div>` : ""}
           ${optionsHtml}
           ${renderReasoningSection(rec, "urgent", "AI 参考解析")}
@@ -1440,7 +1492,8 @@
                   已核对
                 </label>
               </div>
-              <div class="q-title">${escapeHtml(rec.title)}</div>
+              <div class="q-title">${escapeHtml(rec.prompt_title || rec.title)}</div>
+          ${renderQuestionMedia(rec)}
               ${optionsHtml}
               <div style="font-size:13px;">
                 <strong>当前选定答案：</strong>

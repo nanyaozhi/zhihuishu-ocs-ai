@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
+import re
 import sqlite3
 import threading
 from contextlib import closing, contextmanager
@@ -12,6 +14,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from config import DATA_DIR
+from media import ImageAttachment
 
 DEFAULT_DB_PATH = DATA_DIR / "records.db"
 
@@ -37,6 +40,8 @@ class RecordStore:
     def __init__(self, db_path: Path = DEFAULT_DB_PATH) -> None:
         self._db_path = Path(db_path)
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.media_dir = self._db_path.parent / "media"
+        self.media_dir.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self._init_db()
 
@@ -61,6 +66,9 @@ class RecordStore:
                     title TEXT NOT NULL,
                     q_type TEXT NOT NULL,
                     options_json TEXT NOT NULL,
+                    prompt_title TEXT NOT NULL DEFAULT '',
+                    prompt_options_json TEXT NOT NULL DEFAULT '[]',
+                    images_json TEXT NOT NULL DEFAULT '[]',
                     ai_answer TEXT NOT NULL,
                     ai_selected_indices_json TEXT NOT NULL,
                     confidence REAL NOT NULL,
@@ -94,6 +102,15 @@ class RecordStore:
                     "ALTER TABLE question_records "
                     "ADD COLUMN course_hint TEXT NOT NULL DEFAULT ''"
                 )
+            for column, definition in (
+                ("prompt_title", "TEXT NOT NULL DEFAULT ''"),
+                ("prompt_options_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("images_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ):
+                if column not in columns:
+                    conn.execute(
+                        f"ALTER TABLE question_records ADD COLUMN {column} {definition}"
+                    )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_records_hash ON question_records(question_hash)"
             )
@@ -110,6 +127,9 @@ class RecordStore:
     def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
         d = dict(row)
         d["options"] = json.loads(d.pop("options_json") or "[]")
+        d["prompt_options"] = json.loads(d.pop("prompt_options_json") or "[]")
+        d["images"] = json.loads(d.pop("images_json") or "[]")
+        d["image_count"] = len(d["images"])
         d["ai_selected_indices"] = json.loads(
             d.pop("ai_selected_indices_json") or "[]"
         )
@@ -140,18 +160,25 @@ class RecordStore:
         human_answer: str = "",
         provider: str = "deepseek",
         course_hint: str = "",
+        prompt_title: str = "",
+        prompt_options: list[str] | None = None,
+        images: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
+        stored_prompt_title = prompt_title or title
+        stored_prompt_options = options if prompt_options is None else prompt_options
+        image_metadata = images or []
         now = utc_now_iso()
         with self._lock, self._connect() as conn:
             cur = conn.execute(
                 """
                 INSERT INTO question_records (
                     session_id, question_hash, title, q_type, options_json,
+                    prompt_title, prompt_options_json, images_json,
                     ai_answer, ai_selected_indices_json, confidence, uncertain,
                     uncertainty_reason, reasoning, status, human_answer,
                     reviewed, model, provider, course_hint, elapsed_ms,
                     from_cache, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     session_id,
@@ -159,6 +186,9 @@ class RecordStore:
                     title,
                     q_type,
                     json.dumps(options, ensure_ascii=False),
+                    stored_prompt_title,
+                    json.dumps(stored_prompt_options, ensure_ascii=False),
+                    json.dumps(image_metadata, ensure_ascii=False),
                     ai_answer,
                     json.dumps(ai_selected_indices),
                     float(confidence),
@@ -230,6 +260,38 @@ class RecordStore:
                 "SELECT * FROM question_records WHERE id = ?", (record_id,)
             ).fetchone()
             return self._row_to_dict(row) if row else None
+
+    def save_images(self, attachments: list[ImageAttachment]) -> list[dict[str, Any]]:
+        """按内容摘要原子保存图片，返回可序列化元数据。"""
+        metadata: list[dict[str, Any]] = []
+        with self._lock:
+            for attachment in attachments:
+                path = self.media_dir / attachment.filename
+                if not path.exists():
+                    temporary = path.with_suffix(path.suffix + ".tmp")
+                    temporary.write_bytes(attachment.data)
+                    temporary.replace(path)
+                metadata.append(attachment.to_metadata())
+        return metadata
+
+    def get_media_path(self, filename: str) -> Path:
+        if not re.fullmatch(r"[a-f0-9]{64}\.(?:png|jpg|webp)", filename):
+            raise ValueError("非法媒体文件名")
+        path = (self.media_dir / filename).resolve()
+        if path.parent != self.media_dir.resolve():
+            raise ValueError("非法媒体路径")
+        return path
+
+    def load_image_data_urls(self, metadata: list[dict[str, Any]]) -> list[str]:
+        data_urls: list[str] = []
+        for item in metadata:
+            path = self.get_media_path(str(item.get("file") or ""))
+            if not path.is_file():
+                raise FileNotFoundError(f"图片文件不存在：{path.name}")
+            mime = str(item.get("mime") or "image/png")
+            encoded = base64.b64encode(path.read_bytes()).decode("ascii")
+            data_urls.append(f"data:{mime};base64,{encoded}")
+        return data_urls
 
     def find_cached_answer(
         self,

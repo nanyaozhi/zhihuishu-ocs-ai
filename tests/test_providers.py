@@ -307,6 +307,9 @@ class TestProviderSettingsAndStorage(unittest.TestCase):
                 connection.close()
             self.assertIn("provider", columns)
             self.assertIn("course_hint", columns)
+            self.assertIn("prompt_title", columns)
+            self.assertIn("prompt_options_json", columns)
+            self.assertIn("images_json", columns)
 
 
 class TestProviderFlaskEndpoints(unittest.TestCase):

@@ -15,6 +15,9 @@ class ModelSpec:
     json_mode: bool = False
     stream_required: bool = False
     reasoning_efforts: tuple[str, ...] = ()
+    vision: bool = True
+    max_images: int = 4
+    vision_json_mode: bool = True
 
     def to_public_dict(self) -> dict[str, Any]:
         return {
@@ -25,6 +28,9 @@ class ModelSpec:
             "json_mode": self.json_mode,
             "stream_required": self.stream_required,
             "reasoning_efforts": list(self.reasoning_efforts),
+            "vision": self.vision,
+            "max_images": self.max_images,
+            "vision_json_mode": self.vision_json_mode,
         }
 
 
@@ -53,6 +59,9 @@ class ProviderSpec:
             thinking=self.default_thinking,
             json_mode=False,
             stream_required=self.custom_stream_required,
+            vision=False,
+            max_images=0,
+            vision_json_mode=False,
         )
 
     def to_public_dict(self) -> dict[str, Any]:
@@ -149,6 +158,9 @@ _PROVIDERS: dict[str, ProviderSpec] = {
                 "高性能推理与长程任务",
                 thinking="always",
                 json_mode=True,
+                vision=False,
+                max_images=0,
+                vision_json_mode=False,
             ),
             ModelSpec(
                 "glm-5.3-flash",
@@ -170,6 +182,9 @@ _PROVIDERS: dict[str, ProviderSpec] = {
                 "免费文本模型",
                 thinking="toggle",
                 json_mode=True,
+                vision=False,
+                max_images=0,
+                vision_json_mode=False,
             ),
         ),
     ),
@@ -252,15 +267,16 @@ def build_chat_request(
     provider_id: str,
     base_url: str,
     model_id: str,
-    messages: list[dict[str, str]],
+    messages: list[dict[str, Any]],
     thinking_mode: str,
     reasoning_effort: str = "high",
+    has_images: bool = False,
 ) -> tuple[str, dict[str, Any], ModelSpec]:
     provider = get_provider(provider_id)
     model = provider.model_for(model_id)
     payload: dict[str, Any] = {"model": model.id, "messages": messages}
 
-    if model.json_mode:
+    if model.json_mode and (not has_images or model.vision_json_mode):
         payload["response_format"] = {"type": "json_object"}
 
     thinking_enabled = model.thinking == "always" or (

@@ -10,6 +10,12 @@ from flask import Flask, Response, jsonify, request, send_from_directory
 
 from config import SettingsStore, mask_secret
 from intervention import InterventionManager
+from media import (
+    ImageValidationError,
+    build_image_cache_parts,
+    has_missing_images,
+    parse_image_payload,
+)
 from providers import get_provider, get_provider_catalog, models_with_updates
 from solver import (
     AIProviderError,
@@ -38,6 +44,15 @@ def build_ocs_wrapper_config(host: str = "127.0.0.1", port: int = 8765) -> list[
                 "title": "${title}",
                 "type": "${type}",
                 "options": "${options}",
+                "suggestion_title": {
+                    "handler": "return (env)=> env.suggestion_title || env.title"
+                },
+                "suggestion_options": {
+                    "handler": "return (env)=> env.suggestion_options || env.options"
+                },
+                "images": {
+                    "handler": "return (env)=> Array.isArray(env.images) ? env.images : []"
+                },
             },
             "handler": (
                 "return (res) => (res && res.code === 1 && res.answer) "
@@ -177,9 +192,56 @@ def create_app(
 
         q_type = normalize_question_type(payload.get("type"))
         options = parse_options(payload.get("options"))
+        try:
+            attachments = parse_image_payload(payload.get("images"))
+        except ImageValidationError as exc:
+            return jsonify(
+                {
+                    "code": 0,
+                    "question": title,
+                    "answer": "",
+                    "reason": str(exc),
+                    "error_type": exc.error_type,
+                }
+            )
+
+        prompt_title = str(payload.get("suggestion_title") or title).strip()
+        raw_prompt_options = payload.get("suggestion_options")
+        prompt_options = (
+            parse_options(raw_prompt_options) if raw_prompt_options is not None else options
+        )
+        if options and not prompt_options:
+            prompt_options = options
+        if attachments and len(prompt_options) != len(options):
+            return jsonify(
+                {
+                    "code": 0,
+                    "question": title,
+                    "answer": "",
+                    "reason": "图片选项与原始选项数量不一致，无法安全匹配答案",
+                    "error_type": "image_options_mismatch",
+                }
+            )
+        if has_missing_images(
+            title, options, prompt_title, prompt_options, len(attachments)
+        ):
+            return jsonify(
+                {
+                    "code": 0,
+                    "question": title,
+                    "answer": "",
+                    "reason": "检测到图片但图片数据不完整，请开启 OCS 图片题优化后重试",
+                    "error_type": "image_missing",
+                }
+            )
+
         settings = settings_store.get()
         session_id = str(payload.get("session_id") or settings.active_session or "default")
-        q_hash = compute_question_hash(q_type, title, options)
+        cache_title, cache_options = build_image_cache_parts(
+            prompt_title, prompt_options, attachments
+        )
+        q_hash = compute_question_hash(q_type, cache_title, cache_options)
+        image_metadata = record_store.save_images(attachments)
 
         # Check cache for exact question (regardless of randomized option order)
         if settings.use_cache:
@@ -213,6 +275,9 @@ def create_app(
                         title=title,
                         q_type=q_type,
                         options=options,
+                        prompt_title=prompt_title,
+                        prompt_options=prompt_options,
+                        images=cached["images"],
                         ai_answer=cached["ai_answer"],
                         ai_selected_indices=cached_indices,
                         confidence=cached["confidence"],
@@ -238,10 +303,11 @@ def create_app(
                 )
 
         result = solver.solve(
-            title=title,
+            title=prompt_title,
             q_type=q_type,
-            options=options,
+            options=prompt_options,
             settings=settings,
+            images=[attachment.data_url for attachment in attachments],
             enforce_delay=True,
         )
 
@@ -252,6 +318,9 @@ def create_app(
                 title=title,
                 q_type=q_type,
                 options=options,
+                prompt_title=prompt_title,
+                prompt_options=prompt_options,
+                images=image_metadata,
                 ai_answer=result.answer,
                 ai_selected_indices=result.selected_indices,
                 confidence=result.confidence,
@@ -330,6 +399,26 @@ def create_app(
                 "explanation": result.explanation,
                 "record_id": rec["id"],
             }
+        )
+
+    @app.route("/api/media/<filename>", methods=["GET"])
+    def media_endpoint(filename: str) -> Response:
+        try:
+            path = record_store.get_media_path(filename)
+        except ValueError:
+            return jsonify({"ok": False, "error": "非法媒体文件名"}), 400
+        if not path.is_file():
+            return jsonify({"ok": False, "error": "图片不存在"}), 404
+        mimetype = {
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".webp": "image/webp",
+        }[path.suffix]
+        return send_from_directory(
+            record_store.media_dir,
+            path.name,
+            mimetype=mimetype,
+            max_age=31536000,
         )
 
     @app.route("/api/records", methods=["GET", "DELETE"])
@@ -413,11 +502,16 @@ def create_app(
         effective_settings = settings.model_copy(
             update={"min_delay_seconds": 0.0, "max_delay_seconds": 0.0}
         )
+        try:
+            image_data_urls = record_store.load_image_data_urls(rec.get("images", []))
+        except (OSError, ValueError) as exc:
+            return jsonify({"ok": False, "error": f"读取题目图片失败：{exc}"}), 400
         res = solver.solve(
-            title=rec["title"],
+            title=rec.get("prompt_title") or rec["title"],
             q_type=rec["q_type"],
-            options=rec["options"],
+            options=rec.get("prompt_options") or rec["options"],
             settings=effective_settings,
+            images=image_data_urls,
             enforce_delay=False,
             provider_override=provider.id,
             model_override=model_override,
